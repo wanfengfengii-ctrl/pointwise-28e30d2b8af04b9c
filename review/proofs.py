@@ -11,6 +11,7 @@ from review.queue import ReviewPacket
 class ProofPassage:
     text_number: int
     passage_number: int
+    position: int
     window: Window
     text: str
     citation: SourceCitation
@@ -19,6 +20,7 @@ class ProofPassage:
 @dataclass(frozen=True)
 class Proof:
     number: int
+    submission_number: int
     manuscript_id: str
     recording_id: str
     window: Window
@@ -69,12 +71,30 @@ def freeze_proof(db: Connection, packet: ReviewPacket, citations: tuple[SourceCi
 
 
 def get_proof(db: Connection, proof_id: str) -> Proof | None:
-    row = db.execute('''SELECT number, manuscript_id, recording_id, start_ms, end_ms FROM proofs
+    row = db.execute('''SELECT number, submission_number, manuscript_id, recording_id,
+                               start_ms, end_ms FROM proofs
         WHERE number = substr(?, 2) AND ('P' || number) = ?''', (proof_id, proof_id)).fetchone()
     if row is None:
         return None
-    number, manuscript_id, recording_id, start_ms, end_ms = row
-    rows = db.execute('''SELECT t.number, t.passage_number, p.start_ms, p.end_ms, t.text,
+    number, submission_number, manuscript_id, recording_id, start_ms, end_ms = row
+    return _build_proof(db, number, submission_number, manuscript_id, recording_id,
+                        int(start_ms), int(end_ms))
+
+
+def get_proof_by_number(db: Connection, proof_number: int) -> Proof:
+    row = db.execute('''SELECT number, submission_number, manuscript_id, recording_id,
+                               start_ms, end_ms FROM proofs WHERE number = ?''',
+                     (proof_number,)).fetchone()
+    if row is None:
+        raise KeyError(f'unknown proof P{proof_number}')
+    number, submission_number, manuscript_id, recording_id, start_ms, end_ms = row
+    return _build_proof(db, number, submission_number, manuscript_id, recording_id,
+                        int(start_ms), int(end_ms))
+
+
+def _build_proof(db: Connection, number: int, submission_number: int, manuscript_id: str,
+                 recording_id: str, start_ms: int, end_ms: int) -> Proof:
+    rows = db.execute('''SELECT t.number, t.passage_number, pp.position, p.start_ms, p.end_ms, t.text,
                                pp.transcript_id, pp.recording_id, pp.contribution_id,
                                pp.source_start_ms, pp.source_end_ms
         FROM proof_passages AS pp
@@ -82,11 +102,12 @@ def get_proof(db: Connection, proof_id: str) -> Proof | None:
         JOIN passages AS p ON p.number = t.passage_number
         WHERE pp.proof_number = ? ORDER BY pp.position''', (number,))
     passages = tuple(
-        ProofPassage(text_number, passage, Window(int(left), int(right)), text,
+        ProofPassage(text_number, passage, position, Window(int(left), int(right)), text,
                      SourceCitation(source, recording, contribution, Window(int(sleft), int(sright))))
-        for text_number, passage, left, right, text, source, recording, contribution, sleft, sright in rows
+        for text_number, passage, position, left, right, text, source, recording, contribution, sleft, sright in rows
     )
-    return Proof(number, manuscript_id, recording_id, Window(int(start_ms), int(end_ms)), passages)
+    return Proof(number, submission_number, manuscript_id, recording_id,
+                 Window(start_ms, end_ms), passages)
 
 
 def resolve_publishable_proof(db: Connection, proof_id: str) -> Proof:

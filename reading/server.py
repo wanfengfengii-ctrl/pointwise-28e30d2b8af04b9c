@@ -1,6 +1,5 @@
 import argparse
 from contextlib import closing
-from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -20,7 +19,8 @@ from publication.editions import create_edition_schema
 from publication.release import release_edition
 from publication.requests import ReleaseConflict, create_release_request_schema
 from reading.routes import get_current_reading, get_fixed_reading
-from review.decisions import create_review_decision_schema, review_submission
+from review.context_links import ABSENT, ContextConflict, create_context_link_schema
+from review.decisions import create_review_decision_schema, decision_to_dict, review_submission
 from review.proofs import UnapprovedSubmission, create_proof_schema
 
 
@@ -45,6 +45,7 @@ def initialize_database(database: Path | str) -> None:
         create_submitted_text_schema(db)
         create_proof_schema(db)
         create_review_decision_schema(db)
+        create_context_link_schema(db)
         create_edition_schema(db)
         create_release_request_schema(db)
         create_current_schema(db)
@@ -79,8 +80,11 @@ def _post(db: sqlite3.Connection, path: str, body: dict) -> tuple[int, dict]:
         if parts[1] == 'submissions' and parts[3] == 'review':
             action = require_text(body, 'decision')
             reason = require_text(body, 'reason') if action == 'return' else None
-            decision = review_submission(db, identifier, action, reason)
-            return decision.http_status, asdict(decision)
+            raw_links = body.get('context_links', ABSENT)
+            decision = review_submission(
+                db, identifier, action, reason, raw_links,
+            )
+            return decision.http_status, decision_to_dict(decision)
     raise KeyError('unknown endpoint')
 
 
@@ -127,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError as error:
             status, response = 404, {'error': str(error.args[0])}
         except (RecordingConflict, TranscriptConflict, ManuscriptConflict,
-                ReleaseConflict, UnapprovedSubmission) as error:
+                ReleaseConflict, UnapprovedSubmission, ContextConflict) as error:
             status, response = 409, {'error': str(error)}
         except ValueError as error:
             status, response = 422, {'error': str(error)}
